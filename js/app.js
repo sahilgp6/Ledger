@@ -6,7 +6,7 @@ import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.16.1';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -1850,6 +1850,9 @@ function epfCard(a) {
     <p class="tiny muted" style="margin:6px 0 0">${lastReal ? `Passbook up to ${esc(lastReal.wageMonth)}, credited ${fmtDate(lastReal.date, true)}.` : ''}${e.estimated?.length ? ` ${e.estimated.length} later month${e.estimated.length > 1 ? 's' : ''} added as estimates.` : ''} Upload a new passbook any time to replace estimates with real figures.</p></div>`;
 }
 
+// Salary lands on the last working day and pays for the month ahead, so a salary credited in the
+// last week of a month counts as the next month's income (November's salary on 30 Nov is December's money).
+const incomeYm = (x) => (x.categoryId === 'salary' && x.amount > 0 && +x.date.slice(8) >= 24 ? addMonths(x.date.slice(0, 7), 1) : x.date.slice(0, 7));
 function monthStats(ym) {
   let spend = 0, income = 0, uncategorised = 0;
   const byCat = new Map();
@@ -1857,8 +1860,10 @@ function monthStats(ym) {
   const tmap = new Map(); for (const y of D.transactions) if (y.transferId) (tmap.get(y.transferId) || tmap.set(y.transferId, []).get(y.transferId)).push(y);
   const legs = (t) => { const l = tmap.get(t) || []; return l.length > 1 ? l : [{ accountId: null }]; };
   const fresh = D.settings.freshMonth?.ym === ym ? D.settings.freshMonth.from : null; // "start this month fresh": earlier days left out
+  const prevYm = addMonths(ym, -1);
   for (const x of D.transactions) {
-    if (!x.date.startsWith(ym)) continue;
+    if (!x.date.startsWith(ym) && !(x.categoryId === 'salary' && x.date.startsWith(prevYm))) continue;
+    if (x.categoryId === 'salary' && x.amount > 0) { if (incomeYm(x) === ym && (!multi() || D.settings.who === 'all' || vis.has(x.accountId))) income += x.amount; continue; }
     if (fresh && x.date < fresh) continue;
     if (multi() && D.settings.who !== 'all' && !vis.has(x.accountId)) continue;
     const c = catById(x.categoryId);
@@ -4248,7 +4253,7 @@ async function boot() {
 boot();
 
 // Exposed for automated tests only
-window.__ledger = { get data() { return D; }, vault, ui, render, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
+window.__ledger = { get data() { return D; }, vault, ui, render, monthStats, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
 
 // Savings goal and AI style on the Summary sheet: saved as you leave each box
 document.addEventListener('change', (e) => {
