@@ -6,7 +6,7 @@ import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.16.2';
+const APP_VERSION = '1.16.3';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -2546,6 +2546,11 @@ function commitDraft(imp, createdInBatch = {}) {
     if (!acc.opening || manualPlaceholder || (acc.opening.source !== 'manual' && (!otherTx || st.periodFrom < acc.opening.date))) {
       acc.opening = { amount: -(st.previousDues || 0), date: st.periodFrom, source: 'statement' };
     }
+    // The statement is the bank's own record, so a hand correction made inside its period ("Outstanding now"
+    // typed in from the bank app) is no longer needed: drop it, or the spends it stood in for would count twice.
+    const fixes = D.transactions.filter((x) => x.accountId === acc.id && x.source === 'adjustment' && x.date >= st.periodFrom && x.date <= st.periodTo);
+    if (fixes.length) { D.transactions = D.transactions.filter((x) => !fixes.includes(x)); rec.droppedFixes = fixes.length; }
+    if (acc.balanceSetAt && acc.balanceSetAt <= st.periodTo) delete acc.balanceSetAt;
     if (!acc.statement || st.statementDate >= acc.statement.statementDate) {
       acc.statement = { ...st, paid: false };
       // Check: our running balance up to the statement date vs what the bank says is due
