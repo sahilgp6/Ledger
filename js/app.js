@@ -6,7 +6,7 @@ import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.16.3';
+const APP_VERSION = '1.17.0';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -941,6 +941,14 @@ function payCycle(today = todayIso()) {
 // Safe to spend = what's in your spending account (HDFC savings by default) plus any other money you
 // choose to count, minus what will definitely leave before salary: card dues, bills and EMIs, and your goal.
 // Each deduction can be switched off in the sheet.
+// The card bill already made (last statement) and not yet paid. It belongs to the salary it's due from,
+// not to the spending of the new cycle.
+function unpaidBill(a) {
+  const st = a.statement; if (!st || st.paid || !st.totalDue) return 0;
+  const after = st.periodTo || st.statementDate;
+  const paid = D.transactions.filter((x) => x.accountId === a.id && x.amount > 0 && x.date > after && catById(x.categoryId)?.kind === 'transfer').reduce((t, x) => t + x.amount, 0);
+  return Math.max(0, st.totalDue - paid);
+}
 const safeOpts = () => Object.assign((D.settings.safe ||= {}), { card: true, bills: true, emi: false, goal: true, ...D.settings.safe });
 function safeAccount() {
   const id = D.settings.safeAcct; const a = id && accById(id);
@@ -969,7 +977,7 @@ function safeToSpend() {
   const end = isoAdd(next, -1);
   const bal = balance(acct), extra = D.settings.safeExtra || 0;
   const cards = D.accounts.filter((x) => !x.archived && x.type === 'credit_card' && ownerOf(x) === ownerOf(acct));
-  const cardDue = cards.reduce((t, x) => t + Math.max(0, -balance(x)), 0);
+  const cardDue = cards.reduce((t, x) => t + (!x.statement?.dueDate || x.statement.dueDate <= next ? unpaidBill(x) : 0), 0);
   const loans = D.accounts.filter((x) => x.loan?.emi && !x.archived && ownerOf(x) !== 'other');
   const emiList = loans.filter((x) => { const nd = x.loan.nextDue || ''; return !nd || (nd >= today && nd <= end); }).map((x) => ({ name: x.name, amount: Math.round(x.loan.emi * (shareOf(x) || 1)), next: x.loan.nextDue }));
   // Bills due up to and including payday are set aside: a bill due the day salary lands is still paid from this cycle
@@ -987,11 +995,12 @@ function safeToSpend() {
   // about earlier days), and starts again when the cycle, your settings, or money moved into the account change.
   // Card purchases count only when card dues are paid from this account (switch on). Otherwise the card is paid
   // from next salary (the card bill target), so the meter watches this account alone.
-  const ids = new Set([acct.id, ...(o.card ? cards.map((x) => x.id) : [])]);
+  // New card purchases are paid from the next salary and planned by the card bill target, so the meter watches this account only.
+  const ids = new Set([acct.id]);
   const spentFrom = (f, t) => spendIn(ids, f, t);
   const spentToday = spentFrom(today, today);
   const cycKey = `${cyc && !cyc.stale ? cyc.from : ymOf(today)}|${next}`;
-  const setKey = JSON.stringify(['m2', acct.id, extra, goal, o, o.bills ? (D.bills || []).filter((x) => x.amount && ((x.next && x.next <= next) || (x.lastPaid && cyc && !cyc.stale && x.lastPaid >= cyc.from))).map((x) => x.id).sort() : 0, o.emi ? emi : 0]);
+  const setKey = JSON.stringify(['m3', acct.id, extra, goal, o, o.bills ? (D.bills || []).filter((x) => x.amount && ((x.next && x.next <= next) || (x.lastPaid && cyc && !cyc.stale && x.lastPaid >= cyc.from))).map((x) => x.id).sort() : 0, o.emi ? emi : 0]);
   let m2 = D.settings.safeMeter;
   // Money moved in (salary, a transfer from another account) since the meter started resets it, so the new money counts
   const ins = (from) => D.transactions.filter((x) => x.accountId === acct.id && x.amount > 0 && x.date >= from && ['transfer', 'income'].includes(catById(x.categoryId)?.kind)).map((x) => x.id);
@@ -1079,12 +1088,13 @@ function cardPlan() {
   const days = daysUntil(next) - daysUntil(start), gone = daysUntil(today) - daysUntil(start) + 1, daysLeft = Math.max(1, days - gone + 1);
   // Built on what you owe on the card now (the card balance), not on transactions Ledger has seen, which can be
   // incomplete. Card EMI instalments due on the coming statement are added on top: they will be on the bill.
-  const owed = cards.reduce((t, a) => t + Math.max(0, -balance(a)), 0);
+  const unpaid = cards.reduce((t, a) => t + unpaidBill(a), 0);
+  const owed = cards.reduce((t, a) => t + Math.max(0, -balance(a) - unpaidBill(a)), 0);
   const emiNext = cards.reduce((t, a) => t + (a.statement?.emiLoans || []).filter((l) => l.monthsLeft > 0).reduce((u, l) => u + Math.round(((l.principalLeft || 0) + (l.interestLeft || 0)) / l.monthsLeft), 0), 0);
   const billed = owed + emiNext;
   const perDay = (target - billed) / daysLeft, pace = gone >= 3 ? Math.round((owed / gone) * days) + emiNext : null;
   const tone = billed > target ? 'bad' : pace != null && pace > target * 1.05 ? 'warn' : 'ok';
-  return { owed, emiNext, billed, salary, salaryGuessed: p.salary == null, upi, upiGuessed: p.upi == null, goal, fixed, bank, onCard, target, cards, start, next, spent, days, gone, daysLeft, perDay, pace, tone };
+  return { owed, unpaid, emiNext, billed, salary, salaryGuessed: p.salary == null, upi, upiGuessed: p.upi == null, goal, fixed, bank, onCard, target, cards, start, next, spent, days, gone, daysLeft, perDay, pace, tone };
 }
 // Statements waiting to be imported. Not tied to a fixed date: once the next statement should exist, the reminder
 // shows and stays until a statement covering that period is imported (or you dismiss it for that period).
@@ -1134,7 +1144,7 @@ function cardPlanCard() {
     <div class="row" style="align-items:baseline;gap:8px;margin-top:6px"><div class="big num money ${c.target < 0 ? 'bad' : ''}" data-count="${Math.round(c.target)}" data-ck="cardt">${inr(c.target, 0)}</div><div class="muted small">for the card</div></div>
     <div class="small muted">From ${c.salaryGuessed ? 'a' : 'your'} ${inr(c.salary, 0)} salary${c.salaryGuessed ? ' (your last one, tap to change)' : ''}</div>
     <div class="safebar" aria-hidden="true"><i class="grow-x" style="--w:${used.toFixed(1)}%;background:${col}"></i><b style="left:${mark.toFixed(1)}%"></b></div>
-    <div class="row tiny muted" style="margin-top:4px"><span class="grow">${inr(c.owed, 0)} outstanding${c.emiNext ? ` + ${inr(c.emiNext, 0)} card EMIs due` : ' on the card'}</span><span>today ▴</span></div>
+    <div class="row tiny muted" style="margin-top:4px"><span class="grow">${inr(c.owed, 0)} spent${c.emiNext ? ` + ${inr(c.emiNext, 0)} card EMIs due` : ' on the card'}</span><span>today ▴</span></div>
     <div class="cp-tiles"><div data-act="cpTip" data-k="day" role="button" aria-label="How the daily amount is worked out"><span>On the card each day ⓘ</span><b class="num">${inr(Math.max(0, c.perDay), 0)}</b><span>for ${c.daysLeft} day${c.daysLeft > 1 ? 's' : ''}</span></div>
       <div class="${c.tone !== 'ok' ? 'warn' : ''}" data-act="cpTip" data-k="pace" role="button" aria-label="How the projection is worked out"><span>At this pace ⓘ</span><b class="num">${c.pace == null ? '…' : inr(c.pace, 0)}</b><span>${c.pace == null ? 'after a few days' : c.pace > c.target ? inr(c.pace - c.target, 0) + ' over' : inr(c.target - c.pace, 0) + ' under'}</span></div></div>
   </button>`;
@@ -1152,7 +1162,7 @@ function cpTip(k) {
   if (k === 'day') {
     const room = c.target - c.billed;
     openSheet(`<h3>On the card each day</h3><p class="small muted" style="margin-top:-6px">What you can put on the card each day until the ${nd} statement and still land on your target.</p>
-      <div class="list" style="margin:0 0 12px">${line('Card bill target', inr(c.target, 0))}${line('Outstanding on the card now', '− ' + inr(c.owed, 0))}${c.emiNext ? line('Card EMIs on the next bill', '− ' + inr(c.emiNext, 0)) : ''}${line('<b>Left to spend</b>', inr(room, 0), room < 0 ? 'bad' : '')}${line(`÷ ${c.daysLeft} day${c.daysLeft > 1 ? 's' : ''} to ${nd}`, '<b>' + inr(Math.max(0, c.perDay), 0) + ' a day</b>')}</div>
+      <div class="list" style="margin:0 0 12px">${line('Card bill target', inr(c.target, 0))}${line('Spent on the card since the statement', '− ' + inr(c.owed, 0))}${c.emiNext ? line('Card EMIs on the next bill', '− ' + inr(c.emiNext, 0)) : ''}${line('<b>Left to spend</b>', inr(room, 0), room < 0 ? 'bad' : '')}${line(`÷ ${c.daysLeft} day${c.daysLeft > 1 ? 's' : ''} to ${nd}`, '<b>' + inr(Math.max(0, c.perDay), 0) + ' a day</b>')}</div>
       ${room < 0 ? `<p class="small bad">You're already ${inr(-room, 0)} over the target, so there's nothing left for new card spending this cycle.</p>` : ''}
       <p class="small" style="margin:0 0 4px"><b>Worth knowing</b></p><ul class="small muted" style="padding-left:18px;margin:0 0 12px;line-height:1.5">${owedNote}${emiNote}</ul>
       <button class="btn wide" data-act="closeSheet">Got it</button>`);
@@ -1230,14 +1240,14 @@ function safeSheet() {
       ${dl(s.carry >= 0 ? 'Saved on earlier days' : 'Overspent on earlier days', `${s.carry >= 0 ? '+' : '−'} ${inr(Math.abs(s.carry), 0)}`, s.carry >= 0 ? 'in' : 'bad')}
       ${dl('Spent today', `− ${inr(s.spentToday, 0)}`)}
       ${dl('<b>Left today</b>', `<b>${inr(s.todayLeft, 0)}</b>`, s.todayLeft < 0 ? 'bad' : 'in')}</div>
-    <p class="small muted" style="margin:-4px 0 10px">Whatever you don't spend today is added to tomorrow. Bills, EMIs and your goal below are set aside first. Only money leaving ${esc(s.acct.name)} counts${s.o.card ? ', plus card purchases, since card dues are paid from it' : '. Card spending is tracked by the card bill target instead'}. A payment only counts once it's in Ledger (bank SMS, Shortcut log or statement).</p>
+    <p class="small muted" style="margin:-4px 0 10px">Whatever you don't spend today is added to tomorrow. Bills, EMIs and your goal below are set aside first. Only money leaving ${esc(s.acct.name)} counts. New card spending is planned by the card bill target, from next salary. A payment only counts once it's in Ledger (bank SMS, Shortcut log or statement).</p>
     <div class="list" style="margin:0 0 8px"><div class="item" style="padding:8px 14px"><div class="grow">Counting from<div class="s">Move it back if the meter restarted by mistake</div></div><input class="i" type="date" id="safeFrom" value="${s.start}" min="${s.cycFrom}" max="${todayIso()}" style="width:auto;min-height:40px"></div></div>
     ${D.settings.safeMeterPrev && s.start === todayIso() ? `<button class="btn wide" style="margin-bottom:8px" data-act="safeUndo">Undo restart (back to ${fmtDate(D.settings.safeMeterPrev.from, true).replace(/ \d{4}$/, '')})</button>` : ''}
     <button class="btn ghost wide" style="margin-bottom:12px" data-act="safeReset">Start the meter again from today</button>
     <div class="day"><span>Where the money comes from</span></div>
     <div class="list" style="margin:0 0 12px"><div class="item" style="padding:10px 14px"><div class="grow">${esc(s.acct.name)}<div class="s">${s.asOf ? 'Balance as of your latest entry, ' + fmtDate(s.asOf, true) : 'Current balance'}</div></div><span class="num">${inr(s.bal, 0)}</span></div>
       <div class="item" style="padding:10px 14px"><div class="grow">Other money I can use<div class="s">Cash, another account, money coming in</div></div><input class="i num" id="safeExtra" inputmode="decimal" placeholder="0" style="width:8.5em;text-align:right;min-height:40px" value="${s.extra ? s.extra / 100 : ''}"></div>
-      ${s.cards.length ? sw('card', 'Credit card dues', s.cardDue, 'Paid from this account when the bill comes') : ''}
+      ${s.cards.length ? sw('card', 'Card bill already made', s.cardDue, s.cards.filter((x) => unpaidBill(x)).map((x) => 'Due ' + fmtDate(x.statement.dueDate, true).replace(/ \\d{4}$/, '')).join(' · ') || 'Nothing billed and unpaid right now') : ''}
       ${sw('bills', 'Bills before salary', s.bills, (bl.length ? esc(bl.join(' · ')) : 'None due') + (s.laterBill ? ` · ${esc(s.laterBill.name)} on ${fmtDate(s.laterBill.next, true).replace(/ \d{4}$/, '')} comes from the next salary` : ''))}
       ${s.emiList.length ? sw('emi', 'Loan EMIs before salary', s.emi, 'Turn on if the EMI comes out of this account') : ''}
       ${sw('goal', 'Savings goal', s.goal, s.goal ? 'Kept aside, not for spending' : 'Not set')}
@@ -2403,7 +2413,7 @@ function buildRows() {
   else { const r = P.csvToTransactions(imp.csvRows, imp.map); src = r.transactions; imp.warnings = r.warnings; }
   const acc = imp.accountId;
   const existing = new Set(D.transactions.filter((x) => x.accountId === acc).map((x) => x.hash));
-  const smsPool = D.transactions.filter((x) => x.accountId === acc && (x.source === 'sms' || x.source === 'transfer' || x.source === 'emi' || x.source === 'log'));
+  const smsPool = D.transactions.filter((x) => x.accountId === acc && (x.source === 'sms' || x.source === 'transfer' || x.source === 'emi' || x.source === 'log' || x.source === 'manual'));
   const claimed = new Set();
   const seen = new Map();
   imp.rows = src.map((t) => {
@@ -3344,6 +3354,31 @@ function matchTransfers() {
 // A card bill paid from the bank: if the card's side of it hasn't reached Ledger (no "payment received" SMS),
 // add it, so the card's outstanding drops. Then mark the statement paid once payments since it cover the total.
 // The added entry is replaced by the real one when the next card statement is imported.
+// One-off tidy-up for card statements imported before Ledger matched hand-logged entries: a Quick add or SMS
+// entry that the statement also lists is dropped (its category kept on the statement row), and hand corrections
+// inside a statement's period go, since the statement is the bank's own record.
+function repairCards() {
+  if (D.settings.cardRepair >= 1) return 0;
+  let n = 0;
+  for (const rec of D.imports || []) {
+    const acc = accById(rec.accountId); if (!acc || acc.type !== 'credit_card' || !rec.period?.from) continue;
+    const { from, to } = rec.period;
+    const st = D.transactions.filter((x) => x.importId === rec.id), claimed = new Set();
+    const drop = new Set(D.transactions.filter((x) => x.accountId === acc.id && x.source === 'adjustment' && x.date >= from && x.date <= to));
+    for (const o of D.transactions) {
+      if (o.accountId !== acc.id || o.importId || !['manual', 'sms', 'log'].includes(o.source) || o.date < from || o.date > to) continue;
+      const hit = st.find((x) => !claimed.has(x.id) && x.amount === o.amount && daysApart(x.date, o.date) <= 5);
+      if (!hit) continue;
+      claimed.add(hit.id); drop.add(o);
+      if (o.catManual && !hit.catManual) { hit.categoryId = o.categoryId; hit.catManual = true; }
+      if (o.notes && !hit.notes) hit.notes = o.notes;
+    }
+    if (drop.size) { D.transactions = D.transactions.filter((x) => !drop.has(x)); n += drop.size; }
+    if (acc.balanceSetAt && acc.balanceSetAt <= to) delete acc.balanceSetAt;
+  }
+  D.settings.cardRepair = 1;
+  return n || 1;
+}
 function settleCards() {
   let n = 0;
   const cards = D.accounts.filter((a) => a.type === 'credit_card' && !a.archived);
@@ -3582,7 +3617,7 @@ async function offerFaceId() {
 }
 async function afterUnlock() {
   D = migrate(vault.data); vault.data = D;
-  try { if (matchTransfers()) save(); } catch (e) { console.warn(e); }
+  try { const r = repairCards(); if (matchTransfers() || r) save(); } catch (e) { console.warn(e); }
   if (processEmis() | processEpf()) save();
   refreshNavs().then((n) => { if (n && D) render(); }).catch(() => {});
   refreshStocks().then((n) => { if (n && D) render(); }).catch(() => {});
@@ -4258,7 +4293,7 @@ async function boot() {
 boot();
 
 // Exposed for automated tests only
-window.__ledger = { get data() { return D; }, vault, ui, render, monthStats, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
+window.__ledger = { get data() { return D; }, vault, ui, render, monthStats, repairCards, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
 
 // Savings goal and AI style on the Summary sheet: saved as you leave each box
 document.addEventListener('change', (e) => {
