@@ -93,7 +93,9 @@ export function parseHdfcCard(pages) {
   // Transactions
   const transactions = [];
   let section = 'Domestic';
-  for (const l of lines) {
+  const isRow = (l) => /^(\d{2}\/\d{2}\/\d{4})\s*\|\s*(\d{2}:\d{2})/.test(l.items[0]?.str || '');
+  for (let li = 0; li < lines.length; li++) {
+    const l = lines[li];
     if (/^International Transactions/i.test(l.text)) section = 'International';
     if (/^Domestic Transactions/i.test(l.text)) section = 'Domestic';
     const first = l.items[0];
@@ -115,6 +117,14 @@ export function parseHdfcCard(pages) {
     const isCredit = mid.some((it) => it.str.trim() === '+' && it.x > amtX - 30);
     const coinsItem = mid.find((it) => /^[+-]\s*\d+$/.test(it.str.trim()));
     let desc = descItems.join(' ').replace(/\s+/g, ' ').trim();
+    // A long description can wrap onto the lines just above and below the date (page 1 often does this):
+    // pull in the neighbouring text in the description column that isn't another row.
+    if (!desc || /\(Ref#\s*$/.test(desc)) {
+      const near = [lines[li - 1], lines[li + 1]].filter((n) => n && n.page === l.page && !isRow(n) && Math.abs(n.y - l.y) < 14);
+      const bits = near.sort((a, b) => b.y - a.y).map((n) => n.items.filter((it) => it.x < 400 && it.str.trim() !== 'C').map((it) => it.str).join(' '));
+      const before = near.length && near[0].y > l.y ? bits.shift() : '';
+      desc = [before, desc, ...bits].join(' ').replace(/\s+/g, ' ').trim();
+    }
     // Older layouts sometimes glue the points into the description
     const ref = (desc.match(/\(Ref#\s*([^)]+)\)/) || [])[1];
     const clean = desc.replace(/\s*\(Ref#[^)]*\)/, '').replace(/\s+[+-]\s*\d+\s*$/, '').trim();
