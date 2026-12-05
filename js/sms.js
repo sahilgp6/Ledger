@@ -14,7 +14,9 @@ const SKIP = [
   [/\bwill be (debited|charged)|\bmandate\b|\bauto[- ]?pay set|\bscheduled\b/i, 'Upcoming, not yet charged'],
   [/\b(total (amount )?due|min(imum)? (amount )?due|statement (is )?generated|payment due|is due on)\b/i, 'Statement or due reminder'],
   [/\b(requested money|collect request|has requested)\b/i, 'Payment request'],
+  [/\bbill of rs\.?|\bcan be paid in parts\b|\bconvert (your )?(txns|transactions|purchases|outstanding)\b.*\bemi|\bcheck\s+eligibility\b|\bpre[- ]?approved\b|\bloan offer\b/i, 'Offer or bill notice, not a payment'],
 ];
+export const isSkippable = (t) => SKIP.some(([re]) => re.test(t || ''));
 
 function pickDate(text, receivedAt) {
   const ref = receivedAt ? new Date(receivedAt) : new Date();

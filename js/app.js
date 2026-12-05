@@ -1,12 +1,12 @@
 import { Vault, passkeySupport, requestPersistence } from './store.js';
 import * as P from './parsers.js';
 import { ACCOUNT_TYPES, typeOf, DEFAULT_CATEGORIES, categorize, payeeFrom, squash } from './rules.js';
-import { parseSms, smsPayee, splitInbox, parseLog, SMS_PV } from './sms.js';
+import { parseSms, smsPayee, splitInbox, parseLog, SMS_PV, isSkippable } from './sms.js';
 import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.17.0';
+const APP_VERSION = '1.17.1';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -3357,6 +3357,13 @@ function matchTransfers() {
 // One-off tidy-up for card statements imported before Ledger matched hand-logged entries: a Quick add or SMS
 // entry that the statement also lists is dropped (its category kept on the statement row), and hand corrections
 // inside a statement's period go, since the statement is the bank's own record.
+// Messages Ledger now knows aren't payments (a bank's "your bill can be paid in parts" offer, say) are
+// taken back out if an older version logged them.
+function dropSkipped() {
+  const bad = D.transactions.filter((x) => x.source === 'sms' && x.raw && isSkippable(x.raw));
+  if (bad.length) D.transactions = D.transactions.filter((x) => !bad.includes(x));
+  return bad.length;
+}
 function repairCards() {
   if (D.settings.cardRepair >= 1) return 0;
   let n = 0;
@@ -3617,7 +3624,7 @@ async function offerFaceId() {
 }
 async function afterUnlock() {
   D = migrate(vault.data); vault.data = D;
-  try { const r = repairCards(); if (matchTransfers() || r) save(); } catch (e) { console.warn(e); }
+  try { const r = repairCards() + dropSkipped(); if (matchTransfers() || r) save(); } catch (e) { console.warn(e); }
   if (processEmis() | processEpf()) save();
   refreshNavs().then((n) => { if (n && D) render(); }).catch(() => {});
   refreshStocks().then((n) => { if (n && D) render(); }).catch(() => {});
@@ -4293,7 +4300,7 @@ async function boot() {
 boot();
 
 // Exposed for automated tests only
-window.__ledger = { get data() { return D; }, vault, ui, render, monthStats, repairCards, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
+window.__ledger = { get data() { return D; }, vault, ui, render, monthStats, repairCards, dropSkipped, playUnlock, runQuery, recapCard, spendFacts, ask, builtinTips, detectSubs, processBills, billIcs, handleInbox, matchTransfers, AI };
 
 // Savings goal and AI style on the Summary sheet: saved as you leave each box
 document.addEventListener('change', (e) => {
