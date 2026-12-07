@@ -34,8 +34,18 @@ export async function gpuStatus() {
   } catch (e) { return { ok: false, why: 'WebGPU could not start: ' + e.message }; }
 }
 
+// Checks the phone's download cache directly, so asking "is it downloaded?" doesn't load the 6.8 MB model library.
+// Same test WebLLM uses: the model's file list and every file on it are in the cache.
 export async function isDownloaded(id) {
-  try { return await (await lib()).hasModelInCache(id, appConfig()); } catch { return false; }
+  try {
+    if (!('caches' in self)) return false;
+    const base = `https://huggingface.co/mlc-ai/${id}/resolve/main/`;
+    const c = await caches.open('webllm/model');
+    const r = await c.match(base + 'tensor-cache.json'); if (!r) return false;
+    const list = await r.json();
+    const have = new Set((await c.keys()).map((q) => q.url));
+    return (list.records || []).every((x) => have.has(new URL(x.dataPath, base).href));
+  } catch { return false; }
 }
 
 export const isLoaded = (id) => !!engine && engineModel === id;

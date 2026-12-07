@@ -265,9 +265,13 @@ export function parseBankPdf(pages) {
     if (dm && l.items[0].x < narrX - 5) {
       if (cur) rows.push(cur);
       const nums = l.items.filter((it) => it.x >= moneyLeft && NUM.test(it.str.trim()));
-      const text = l.items.filter((it) => it !== l.items[0] && it.x < moneyLeft && !(refX != null && it.x >= refX - 4 && /^\d{6,}$/.test(it.str.trim()) && false)).map((it) => it.str).join(' ');
+      const text = l.items.filter((it) => it !== l.items[0] && it.x < moneyLeft).map((it) => it.str).join(' ');
       cur = { date: dmyToIso(dm[1]), desc: [text.trim()], nums: nums.map((n) => ({ x: n.x, v: toPaise(n.str) })) };
-    } else if (cur && l.page === cur.page || cur) {
+    } else if (cur) {
+      // A new page repeats the bank's header, the column titles and a "Page 2 of 5" footer: skip those
+      // so they never get glued onto the previous transaction's narration.
+      const heads = (l.text.match(/\b(date|narration|particulars|description|withdrawal|deposit|debit|credit|balance|chq|ref)\b/gi) || []).length;
+      if (/\bpage\s+\d+(\s+of\s+\d+)?\b/i.test(l.text) || heads >= 3) continue;
       // continuation of the narration on the next line(s)
       if (l.items.every((it) => it.x < moneyLeft) && l.items[0].x > dateX + 25) cur.desc.push(l.text);
       else if (!dm) { if (cur) rows.push(cur); cur = null; }
