@@ -6,7 +6,7 @@ import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.17.1';
+const APP_VERSION = '1.17.2';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -3646,6 +3646,8 @@ function playUnlock() {
 }
 function lockApp() { if (!D) return; AI.unload(); vault.saveNow().finally(() => { vault.lock(); D = null; ui.imp = null; ui.ask = []; $('#main').innerHTML = ''; renderUnlock(); }); }
 
+// iOS can close the app outright from the switcher: save on the way out too
+window.addEventListener('pagehide', () => { if (D) vault.saveNow().catch(() => {}); });
 document.addEventListener('visibilitychange', () => {
   if (!D) return;
   if (document.hidden) { hiddenAt = Date.now(); vault.saveNow().catch((e) => vault.onError(e)); }

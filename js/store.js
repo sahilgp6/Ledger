@@ -34,6 +34,15 @@ async function kvDel(key) {
   const db = await idb();
   return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).delete(key); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
 }
+// Several writes as one step: they all land or none do (a restore cut short can't leave a half-wiped vault)
+async function kvReplaceAll(entries) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(STORE, 'readwrite'), st = tx.objectStore(STORE);
+    st.clear(); for (const [k, v] of entries) st.put(v, k);
+    tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Restore was interrupted'));
+  });
+}
 async function kvClear() {
   const db = await idb();
   return new Promise((res, rej) => { const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).clear(); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
@@ -153,7 +162,7 @@ export class Vault {
     this.meta.device = w;
     await kvSet('meta', this.meta);
   }
-  async setLockOn() { delete this.meta.device; await kvSet('meta', this.meta); await kvSet('deviceKey', null); }
+  async setLockOn() { delete this.meta.device; await kvSet('meta', this.meta); await kvDel('deviceKey'); }
   async unlockWithDevice() {
     const dk = await kvGet('deviceKey');
     if (!dk || !this.meta.device) throw new Error('No device key');
@@ -171,12 +180,17 @@ export class Vault {
   lock() { clearTimeout(this._t); this.key = null; this.raw = null; this.data = null; }
 
   save() { clearTimeout(this._t); this._t = setTimeout(() => this.saveNow().catch((e) => this.onError?.(e)), 300); }
-  async saveNow() {
+  // Saves run one after another, each sealing the latest data, so an older save can never land after a newer one
+  saveNow() {
     clearTimeout(this._t);
-    if (!this.key || !this.data) return;
-    this.data.savedAt = new Date().toISOString();
-    await kvSet('data', await sealJSON(this.key, this.data));
-    this.onSaved?.();
+    const run = async () => {
+      if (!this.key || !this.data) return;
+      this.data.savedAt = new Date().toISOString();
+      await kvSet('data', await sealJSON(this.key, this.data));
+      this.onSaved?.();
+    };
+    this._q = (this._q || Promise.resolve()).then(run, run);
+    return this._q;
   }
 
   // Receipts and documents: each file encrypted with the data key, stored as its own record
@@ -209,10 +223,11 @@ export class Vault {
     let raw;
     try { raw = await unwrap(await passKek(passphrase, unb64(p.salt), p.iter), p); } catch { throw new Error('Wrong passphrase for this backup.'); }
     const data = await openJSON(await importData(raw), file.data); // proves it decrypts before we overwrite anything
-    await kvClear();
-    await kvSet('meta', { v: 1, createdAt: new Date().toISOString(), restoredAt: new Date().toISOString(), pass: p });
-    await kvSet('data', file.data);
-    for (const [id, r] of Object.entries(file.files || {})) await kvSet('f:' + id, { iv: unb64(r.iv), ct: unb64(r.ct).buffer });
+    await kvReplaceAll([
+      ['meta', { v: 1, createdAt: new Date().toISOString(), restoredAt: new Date().toISOString(), pass: p }],
+      ['data', file.data],
+      ...Object.entries(file.files || {}).map(([id, r]) => ['f:' + id, { iv: unb64(r.iv), ct: unb64(r.ct).buffer }]),
+    ]);
     return data;
   }
 
