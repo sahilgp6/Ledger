@@ -544,23 +544,33 @@ export function parseEpfPassbook(text) {
   const dmy = (s) => { const m = s.match(/(\d{2})[-/](\d{2})[-/](\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; };
   const est = (t.match(/Establishment ID\/Name\s+([A-Z0-9]+)\s*\/\s*([A-Z][A-Z0-9&.,()' -]*[A-Z.)])/) || []);
   const mem = (t.match(/Member ID\/Name\s+([A-Z0-9]+)\s*\/\s*([A-Z][A-Z .]*[A-Z])/) || []);
-  const fy = (t.match(/Financial Year\s*-\s*(\d{4})-(\d{4})/i) || []);
+  const hdrTab = !est[2] ? (t.match(/ESTABLISHMENT ID\/NAME\s+MEMBER ID\/NAME\s+DATE OF BIRTH\s+UAN\s+(.+?)\s+([A-Z]{2,}[A-Z0-9]{8,})\s+\d{2}-\d{2}-\d{4}\s+\d{12}/) || []) : [];
+  const fys = [...t.matchAll(/Financial Year\s*-\s*(\d{4})-(\d{4})/gi)];
+  const fy = fys.length ? fys[fys.length - 1] : [];
   const ob = t.match(/OB Int\.? Updated upto (\d{2}\/\d{2}\/\d{4})\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/i);
-  const cl = t.match(/Closing Balance as on (\d{2}\/\d{2}\/\d{4})\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/i);
+  const cls = [...t.matchAll(/Closing Balance as on (\d{2}\/\d{2}\/\d{4})\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/gi)];
+  const cl = cls.length ? cls[cls.length - 1] : null;
+  const prevCl = !ob && cls.length >= 2 ? cls[cls.length - 2] : null;
   const printed = t.match(/Printed On\s*:\s*(\d{2}-\d{2}-\d{4})/i);
+  // In a multi-year passbook, only parse rows from the latest Financial Year section so opening + rows == closing
+  const rowText = fys.length > 1 ? t.slice(fy.index) : t;
   const rows = [];
   // Rows read as "Mar-2026 01-04-2026 CR [Cont. for the Due-Month] [202604] 46,458 15,000 5,575 4,325 1,250"
   const re = /([A-Z][a-z]{2}-\d{4})\s+(\d{2}-\d{2}-\d{4})\s+CR\b(?:\s+Cont\.[A-Za-z .-]*?)?(?:\s+\d{6})?\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)/g;
   let m;
-  while ((m = re.exec(t))) rows.push({ wageMonth: m[1], date: dmy(m[2]), wages: num(m[3]), epsWages: num(m[4]), employee: num(m[5]), employer: num(m[6]), pension: num(m[7]) });
+  while ((m = re.exec(rowText))) rows.push({ wageMonth: m[1], date: dmy(m[2]), wages: num(m[3]), epsWages: num(m[4]), employee: num(m[5]), employer: num(m[6]), pension: num(m[7]) });
   if (!ob && !cl) return null;
-  const opening = ob ? { asOn: dmy(ob[1]), employee: num(ob[2]), employer: num(ob[3]), pension: num(ob[4]) } : null;
+  const opening = ob
+    ? { asOn: dmy(ob[1]), employee: num(ob[2]), employer: num(ob[3]), pension: num(ob[4]) }
+    : prevCl
+      ? { asOn: dmy(prevCl[1]), employee: num(prevCl[2]), employer: num(prevCl[3]), pension: num(prevCl[4]) }
+      : null;
   const closing = cl ? { employee: num(cl[2]), employer: num(cl[3]), pension: num(cl[4]) } : null;
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
   // The printed closing balance should equal opening + this year's contributions (interest comes after 31 March)
   const check = opening && closing ? ['employee', 'employer', 'pension'].every((k) => Math.abs(opening[k] + sum(k) - closing[k]) < 200) : null;
   return {
-    establishment: est[2]?.trim() || '', memberIdLast4: (mem[1] || '').slice(-4), name: mem[2]?.trim() || '',
+    establishment: (est[2] || hdrTab[1] || '').trim(), memberIdLast4: (mem[1] || hdrTab[2] || '').slice(-4), name: mem[2]?.trim() || '',
     fy: fy[1] ? `${fy[1]}-${fy[2]}` : '', printedOn: printed ? dmy(printed[1]) : null,
     opening, closing, rows, check,
   };
