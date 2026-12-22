@@ -6,7 +6,7 @@ import { planQuestion } from './planner.js';
 import { readXlsx } from './xlsx.js';
 import * as AI from './ai.js';
 
-const APP_VERSION = '1.17.3';
+const APP_VERSION = '1.17.4';
 const DATA_VERSION = 1;
 const vault = new Vault();
 let D = null; // decrypted data, in memory only while unlocked
@@ -3898,6 +3898,7 @@ const acts = {
     save(); closeSheet(); render();
   },
   forceUpdate: async () => {
+    if (!navigator.onLine) return toast('You are offline. Connect to the internet to update.');
     // Clears only the app's code cache; your data (IndexedDB) is untouched
     try { await vault.saveNow(); } catch (e) { if (!confirm('Your latest changes could not be saved (' + (e.message || e) + '). Reload anyway?')) return; }
     try { for (const k of await caches.keys()) if (k.startsWith('ledger-app-')) await caches.delete(k); } catch {}
@@ -4286,8 +4287,8 @@ async function boot() {
       if (!D || (!ui.batch && !$('#sheet').classList.contains('on'))) { reloading = true; location.reload(); }
       else toast('Update installed. It applies next time you open Ledger.', 4000);
     });
-    navigator.serviceWorker.register('./sw.js').then((reg) => {
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) reg.update().catch(() => {}); });
     }).catch(() => {});
   }
   try {
